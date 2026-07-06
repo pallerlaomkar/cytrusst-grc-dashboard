@@ -18,7 +18,7 @@ def call_ai(api_key, api_base, model, prompt, system_prompt="You are an ISO 2700
             client = Groq(api_key=api_key)
             response = client.chat.completions.create(
                 messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
-                model=model, temperature=0.3, max_tokens=1500,
+                model=model, temperature=0, max_tokens=1500, seed=42,
             )
             return response.choices[0].message.content, None
         except Exception as e:
@@ -26,7 +26,7 @@ def call_ai(api_key, api_base, model, prompt, system_prompt="You are an ISO 2700
                 try:
                     response = client.chat.completions.create(
                         messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
-                        model=fb, temperature=0.3, max_tokens=1500,
+                        model=fb, temperature=0, max_tokens=1500, seed=42,
                     )
                     return response.choices[0].message.content, None
                 except Exception:
@@ -38,7 +38,7 @@ def call_ai(api_key, api_base, model, prompt, system_prompt="You are an ISO 2700
         payload = json.dumps({
             "model": cm,
             "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
-            "temperature": 0.3, "max_tokens": 1500
+            "temperature": 0, "max_tokens": 1500
         }).encode()
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
         for attempt in range(2):

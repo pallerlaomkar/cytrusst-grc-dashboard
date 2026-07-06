@@ -48,14 +48,28 @@ if "risks" not in st.session_state:
     st.session_state.risks = copy.deepcopy(RISKS)
 if "controls" not in st.session_state:
     st.session_state.controls = copy.deepcopy(ANNEX_A_CONTROLS)
+    for _c in st.session_state.controls:
+        _c.setdefault("objective", "")
+        _c.setdefault("justification", "")
+        _c.setdefault("evidence", "")
 if "disabled_controls" not in st.session_state:
     st.session_state.disabled_controls = set()
+# Load config: environment variables (Render) take priority, then config.json (local dev)
+_config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+_saved_config = {}
+if os.path.exists(_config_path):
+    try:
+        with open(_config_path, "r") as _f:
+            _saved_config = json.load(_f)
+    except Exception:
+        pass
+
 if "api_key" not in st.session_state:
-    st.session_state.api_key = ""
+    st.session_state.api_key = os.environ.get("API_KEY", _saved_config.get("api_key", ""))
 if "api_base" not in st.session_state:
-    st.session_state.api_base = "https://api.groq.com/openai/v1"
+    st.session_state.api_base = os.environ.get("API_BASE", _saved_config.get("api_base", "https://api.groq.com/openai/v1"))
 if "api_model" not in st.session_state:
-    st.session_state.api_model = "llama-3.3-70b-versatile"
+    st.session_state.api_model = os.environ.get("API_MODEL", _saved_config.get("api_model", "llama-3.3-70b-versatile"))
 def _derive_assets_from_risks(risks):
     """Build asset inventory directly from the Risk Register's asset_category fields."""
     cat_to_type = {
@@ -68,6 +82,16 @@ def _derive_assets_from_risks(risks):
         "Cloud Storage & Collaboration Platforms": "Cloud Storage",
         "Mission-Critical IT Infrastructure": "Server",
     }
+    cat_to_location = {
+        "Customer Data Repositories": "Cloud (Azure SQL)",
+        "Laptops & Endpoint Devices": "Office / Remote",
+        "Email Communication Systems": "Cloud (Microsoft 365)",
+        "Endpoint Devices & IT Systems": "Office / Data Centre",
+        "IT Infrastructure & Applications": "Data Centre / Cloud (Azure)",
+        "Customer & Employee Data": "Cloud (Azure SQL)",
+        "Cloud Storage & Collaboration Platforms": "Cloud (Azure Blob / SharePoint)",
+        "Mission-Critical IT Infrastructure": "Data Centre (Primary + DR Site)",
+    }
     seen = set()
     assets = []
     for r in risks:
@@ -79,7 +103,7 @@ def _derive_assets_from_risks(risks):
                 "name": cat,
                 "type": cat_to_type.get(cat, "Server"),
                 "criticality": r.get("inherent_level", "Medium"),
-                "location": "Various",
+                "location": cat_to_location.get(cat, "On-Premises"),
                 "owner": r.get("owner", "TBD"),
                 "description": f"Asset category from risk {r['id']}: {r.get('title', '')}",
             })
@@ -87,6 +111,8 @@ def _derive_assets_from_risks(risks):
 
 if "assets" not in st.session_state:
     st.session_state.assets = _derive_assets_from_risks(st.session_state.risks)
+if "treatment_uploads" not in st.session_state:
+    st.session_state.treatment_uploads = {}
 
 # ═══════════════════════════════════════════════════════════════════════════
 # HELPERS
@@ -223,9 +249,9 @@ if page == "📊 Dashboard":
         ]
         fig_sev = go.Figure()
         fig_sev.add_trace(go.Bar(name="Inherent", x=severity_labels, y=severity_values,
-                                  marker_color=["#e74c3c","#e67e22","#f39c12","#27ae60"]))
+                                  marker_color=["#c0392b","#d35400","#f39c12","#27ae60"]))
         fig_sev.add_trace(go.Bar(name="Residual", x=severity_labels, y=res_sev_values,
-                                  marker_color=["#e74c3c","#e67e22","#f39c12","#27ae60"], opacity=0.6))
+                                  marker_color=["#e74c3c","#e67e22","#f1c40f","#2ecc71"]))
         fig_sev.update_layout(barmode="group", height=200, margin=dict(t=10,b=10,l=10,r=10),
                                legend=dict(orientation="h", y=1.12), yaxis_title="Count")
         st.plotly_chart(fig_sev, use_container_width=True)
@@ -356,7 +382,6 @@ elif page == "🔀 Control Simulator":
     st.caption("Why this matters: ISO/IEC 27001:2022 Clause 6.1.3 requires organisations to understand how controls affect residual risk. This simulator lets you test 'what-if' scenarios — disabling a control shows its contribution to the overall risk posture in real-time.")
 
     risks = get_active_risks()
-    disabled = get_disabled()
 
     # Collect all unique controls from risks, sorted by effectiveness descending
     all_ctrls = {}
@@ -369,22 +394,24 @@ elif page == "🔀 Control Simulator":
 
     sorted_ctrls = sorted(all_ctrls.keys(), key=lambda c: all_ctrls[c]["eff"], reverse=True)
 
+    def _toggle_ctrl(ctrl_id):
+        if st.session_state[f"ctrl_tog_{ctrl_id}"]:
+            st.session_state.disabled_controls.discard(ctrl_id)
+        else:
+            st.session_state.disabled_controls.add(ctrl_id)
+
     st.subheader("Toggle Controls")
     st.caption("Controls sorted by effectiveness (highest first). Uncheck to simulate control failure or removal.")
     cols = st.columns(3)
     for idx, ctrl_id in enumerate(sorted_ctrls):
         info = all_ctrls[ctrl_id]
         col = cols[idx % 3]
-        is_active = ctrl_id not in disabled
+        is_active = ctrl_id not in st.session_state.disabled_controls
         label = f"**{ctrl_id}** ({info['eff']:.0%}) — {', '.join(info['risks'])}"
-        if col.checkbox(label, value=is_active, key=f"ctrl_tog_{ctrl_id}"):
-            if ctrl_id in disabled:
-                st.session_state.disabled_controls.discard(ctrl_id)
-        else:
-            st.session_state.disabled_controls.add(ctrl_id)
+        col.checkbox(label, value=is_active, key=f"ctrl_tog_{ctrl_id}", on_change=_toggle_ctrl, args=(ctrl_id,))
 
     st.divider()
-    disabled = get_disabled()  # Re-read after toggles
+    disabled = get_disabled()  # Read current disabled set
 
     # Summary delta when controls are disabled
     if disabled:
@@ -394,7 +421,7 @@ elif page == "🔀 Control Simulator":
         if delta > 0:
             st.error(f"⚠️ **{len(disabled)} control(s) disabled → residual risk increased by +{delta} points** (baseline: {baseline_total} → now: {dynamic_total})")
         else:
-            st.success(f"✅ All controls active — residual risk at baseline ({baseline_total})")
+            st.warning(f"⚠️ {len(disabled)} control(s) disabled — residual risk unchanged at baseline ({baseline_total})")
     else:
         baseline_total = sum(r["residual_score"] for r in risks)
         st.success(f"✅ All controls active — portfolio residual risk: **{baseline_total}**")
@@ -707,26 +734,65 @@ elif page == "📋 Risk Register":
 
     # Detailed view + edit
     for idx, r in enumerate(risks):
-        with st.expander(f"{r['id']}: {r['title']} — {badge(r['inherent_level'], r['inherent_score'])}"):
-            st.markdown(f"**Asset:** {r['asset_category']} · **Threat:** {r['threat_description']}", unsafe_allow_html=True)
-            st.markdown(f"**Vulnerability:** {r['vulnerability']}")
-            st.markdown(f"**Controls:** {', '.join(r['controls']) if r['controls'] else 'None assigned'}")
+        with st.expander(f"{r['id']}: {r['title']}"):
+            st.markdown(f"{badge(r['inherent_level'], r['inherent_score'])}", unsafe_allow_html=True)
+            # ── Edit fields ────────────────────────────────────────────────
+            st.markdown("**Edit Risk Details**")
+            e1, e2 = st.columns(2)
+            new_title = e1.text_input("Title", r["title"], key=f"et_{idx}")
+            new_asset = e2.text_input("Asset category", r["asset_category"], key=f"ea_{idx}")
+            new_threat = e1.text_area("Threat description", r["threat_description"], height=68, key=f"eth_{idx}")
+            new_vuln = e2.text_area("Vulnerability", r["vulnerability"], height=68, key=f"ev_{idx}")
 
-            e1, e2, e3, e4 = st.columns(4)
-            new_l = e1.slider("Likelihood", 1, 5, r["likelihood"], key=f"rl_{idx}")
-            new_i = e2.slider("Impact", 1, 5, r["impact"], key=f"ri_{idx}")
-            new_rl = e3.slider("Res Likelihood", 1, 5, r["residual_likelihood"], key=f"rrl_{idx}")
-            new_ri = e4.slider("Res Impact", 1, 5, r["residual_impact"], key=f"rri_{idx}")
+            e3, e4, e5, e6 = st.columns(4)
+            new_l = e3.slider("Likelihood", 1, 5, r["likelihood"], key=f"rl_{idx}")
+            new_i = e4.slider("Impact", 1, 5, r["impact"], key=f"ri_{idx}")
+            new_rl = e5.slider("Res Likelihood", 1, 5, r["residual_likelihood"], key=f"rrl_{idx}")
+            new_ri = e6.slider("Res Impact", 1, 5, r["residual_impact"], key=f"rri_{idx}")
+
+            e7, e8, e9 = st.columns(3)
+            new_owner = e7.text_input("Owner", r["owner"], key=f"eo_{idx}")
+            new_status = e8.selectbox("Status", ["Planned", "In Progress", "Implemented"],
+                                       index=["Planned","In Progress","Implemented"].index(r["status"]),
+                                       key=f"es_{idx}")
+            new_treatment = e9.selectbox("Treatment", ["MODIFY", "ACCEPT", "AVOID", "TRANSFER"],
+                                          index=["MODIFY","ACCEPT","AVOID","TRANSFER"].index(r.get("treatment_option","MODIFY")),
+                                          key=f"etreat_{idx}")
+
+            e10, e11 = st.columns(2)
+            new_actions = e10.text_area("Treatment actions (one per line)",
+                                         "\n".join(r.get("treatment_actions",[])),
+                                         height=100, key=f"ea_{idx}_actions")
+            new_metric = e11.text_input("Success metric", r.get("success_metric",""), key=f"em_{idx}")
+
+            e12, e13 = st.columns(2)
+            new_start = e12.text_input("Start date", r.get("start_date",""), key=f"estart_{idx}")
+            new_target = e13.text_input("Target date", r.get("target_date",""), key=f"etarget_{idx}")
+
+            new_controls = st.text_input("Controls (comma-separated)",
+                                          ", ".join(r.get("controls",[])), key=f"ec_{idx}")
 
             b1, b2 = st.columns(2)
             if b1.button("Save", key=f"save_{idx}"):
                 inh = new_l * new_i
                 res = new_rl * new_ri
                 risks[idx].update({
+                    "title": new_title,
+                    "asset_category": new_asset,
+                    "threat_description": new_threat,
+                    "vulnerability": new_vuln,
                     "likelihood": new_l, "impact": new_i,
                     "inherent_score": inh, "inherent_level": calc_risk_level(inh),
                     "residual_likelihood": new_rl, "residual_impact": new_ri,
                     "residual_score": res, "residual_level": calc_risk_level(res),
+                    "owner": new_owner,
+                    "status": new_status,
+                    "treatment_option": new_treatment,
+                    "treatment_actions": [a.strip() for a in new_actions.split("\n") if a.strip()],
+                    "success_metric": new_metric,
+                    "start_date": new_start,
+                    "target_date": new_target,
+                    "controls": [c.strip() for c in new_controls.split(",") if c.strip()],
                 })
                 st.success("Updated!")
                 st.rerun()
@@ -766,6 +832,7 @@ elif page == "📑 Statement of Applicability":
     st.title("Statement of Applicability (SoA)")
     st.caption("ISO/IEC 27001:2022 Annex A — 93 controls across 4 domains")
     controls = st.session_state.controls
+    risks = get_active_risks()
 
     # Summary KPIs
     soa = get_soa_summary()
@@ -784,25 +851,103 @@ elif page == "📑 Statement of Applicability":
         st.markdown(f"**{domain}** — {stats['implemented']}/{stats['applicable']} ({pct}%)")
         st.progress(pct / 100)
 
-    # Filters
     st.divider()
-    f1, f2 = st.columns(2)
-    dom_filter = f1.selectbox("Domain", ["All", "Organisational", "People", "Physical", "Technological"])
-    stat_filter = f2.selectbox("Status", ["All", "Implemented", "Planned", "Not Applicable"])
 
-    filtered = controls
-    if dom_filter != "All":
-        filtered = [c for c in filtered if c["domain"] == dom_filter]
-    if stat_filter != "All":
-        filtered = [c for c in filtered if c["status"] == stat_filter]
+    tab_all, tab_critical = st.tabs(["All Controls", "Critical Controls"])
 
-    st.subheader(f"Controls ({len(filtered)})")
-    for c in filtered:
-        linked = ", ".join(c.get("linked_risks", [])) or "—"
-        st.markdown(
-            f"{c['id']} · **{c['title']}** · {status_badge(c['status'])} · Risks: {linked}",
-            unsafe_allow_html=True
-        )
+    # ── TAB: All Controls ────────────────────────────────────────────────
+    with tab_all:
+        f1, f2 = st.columns(2)
+        dom_filter = f1.selectbox("Domain", ["All", "Organisational", "People", "Physical", "Technological"])
+        stat_filter = f2.selectbox("Status", ["All", "Implemented", "Planned", "Not Applicable"])
+
+        filtered = controls
+        if dom_filter != "All":
+            filtered = [c for c in filtered if c["domain"] == dom_filter]
+        if stat_filter != "All":
+            filtered = [c for c in filtered if c["status"] == stat_filter]
+
+        st.subheader(f"Controls ({len(filtered)})")
+        for cidx, c in enumerate(filtered):
+            global_idx = next(i for i, ctrl in enumerate(controls) if ctrl["id"] == c["id"])
+            linked = ", ".join(c.get("linked_risks", [])) or "—"
+            with st.expander(f"{c['id']} — {c['title']}"):
+                # Display info
+                st.markdown(f"**Domain:** {c['domain']} · **Status:** {status_badge(c['status'])} · **Linked Risks:** {linked}", unsafe_allow_html=True)
+
+                # Edit fields
+                st.markdown("**Edit Control Details**")
+                e1, e2 = st.columns(2)
+                new_status = e1.selectbox("Status", ["Implemented", "Planned", "Not Applicable"],
+                                           index=["Implemented","Planned","Not Applicable"].index(c["status"]),
+                                           key=f"soa_s_{global_idx}")
+                new_applicable = e2.checkbox("Applicable", value=c.get("applicable", True), key=f"soa_a_{global_idx}")
+
+                new_objective = st.text_area("Control Objective / Description",
+                                              c.get("objective", ""), height=68, key=f"soa_obj_{global_idx}")
+                new_justification = st.text_area("Justification for Inclusion / Exclusion",
+                                                  c.get("justification", ""), height=68, key=f"soa_j_{global_idx}")
+                new_evidence = st.text_input("Evidence / Artefact Reference",
+                                              c.get("evidence", ""), key=f"soa_e_{global_idx}")
+
+                if st.button("Save", key=f"soa_save_{global_idx}"):
+                    controls[global_idx]["status"] = new_status
+                    controls[global_idx]["applicable"] = new_applicable
+                    controls[global_idx]["objective"] = new_objective
+                    controls[global_idx]["justification"] = new_justification
+                    controls[global_idx]["evidence"] = new_evidence
+                    st.success(f"{c['id']} updated!")
+                    st.rerun()
+
+    # ── TAB: Critical Controls ───────────────────────────────────────────
+    with tab_critical:
+        st.subheader("Primary Control per Risk — 8 Risks × Critical Annex A Control")
+        st.caption("The single most important ISO 27001:2022 Annex A control selected for each identified risk.")
+
+        # Build primary control mapping: first control in each risk's control list
+        for r in risks:
+            ctrl_ids = r.get("controls", [])
+            primary_id = ctrl_ids[0] if ctrl_ids else None
+            primary_ctrl = next((ctrl for ctrl in controls if ctrl["id"] == primary_id), None) if primary_id else None
+
+            with st.expander(f"{r['id']}: {r['title']} — Score: {r['inherent_score']} ({r['inherent_level']})"):
+                rc1, rc2 = st.columns(2)
+                with rc1:
+                    st.markdown(f"**Asset Affected:** {r['asset_category']}")
+                    st.markdown(f"**Threat:** {r['threat_description']}")
+                    st.markdown(f"**Vulnerability:** {r['vulnerability']}")
+                with rc2:
+                    if primary_ctrl:
+                        st.markdown(f"**Primary Control:** {primary_ctrl['id']} — {primary_ctrl['title']}")
+                        st.markdown(f"**Domain:** {primary_ctrl['domain']} · **Status:** {status_badge(primary_ctrl['status'])}", unsafe_allow_html=True)
+                    else:
+                        st.warning("No control assigned to this risk.")
+
+                # Why this control was selected
+                st.markdown("**Why This Control Was Selected for This Risk:**")
+                if primary_ctrl and primary_ctrl.get("justification"):
+                    st.markdown(primary_ctrl["justification"])
+                else:
+                    # Auto-generate based on risk and control mapping
+                    reasons = {
+                        "RK-001": "A.5.15 (Access Control) directly addresses the root cause — inadequate access control mechanisms and lack of least-privilege enforcement. It is the foundational control for preventing unauthorised access to customer data repositories.",
+                        "RK-002": "A.7.9 (Security of Assets Off-Premises) specifically covers assets taken outside organisational premises, addressing the physical theft/loss risk to laptops and portable devices.",
+                        "RK-003": "A.6.3 (Information Security Awareness, Education and Training) targets the human factor — the primary attack vector for phishing. Trained users are the strongest defence against social engineering.",
+                        "RK-004": "A.8.7 (Protection Against Malware) directly counters malware/ransomware by deploying EDR solutions that detect, block, and respond to malicious software execution on endpoints.",
+                        "RK-005": "A.8.8 (Management of Technical Vulnerabilities) addresses the root cause — unpatched systems with known CVEs. Proactive vulnerability management closes exploit paths before attackers can use them.",
+                        "RK-006": "A.5.16 (Identity Management) controls who can access the system by managing user identities and lifecycle, preventing unauthorised or excessive access to sensitive data.",
+                        "RK-007": "A.5.23 (Information Security for Use of Cloud Services) provides governance and security controls specifically designed for cloud environments, addressing misconfiguration and unauthorised access risks.",
+                        "RK-008": "A.5.29 (Information Security During Disruption) ensures security controls remain operational during service disruptions, maintaining protection of critical infrastructure under stress.",
+                    }
+                    st.markdown(reasons.get(r["id"], f"This control was selected to mitigate the {r['inherent_level'].lower()}-rated risk of {r['title'].lower()}."))
+
+                # All controls for this risk
+                if len(ctrl_ids) > 1:
+                    st.markdown(f"**All Assigned Controls ({len(ctrl_ids)}):**")
+                    for cid in ctrl_ids:
+                        ctrl = next((x for x in controls if x["id"] == cid), None)
+                        if ctrl:
+                            st.markdown(f"• {ctrl['id']} — {ctrl['title']} [{ctrl['status']}]")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -821,7 +966,8 @@ elif page == "🛠️ Treatment Plans":
     st.metric("Total risk reduction", f"{inh_total} → {res_total} ({inh_total - res_total} points)")
 
     for idx, r in enumerate(risks):
-        with st.expander(f"{r['id']}: {r['title']} — {badge(r['inherent_level'], r['inherent_score'])} → {badge(r['residual_level'], r['residual_score'])}"):
+        with st.expander(f"{r['id']}: {r['title']}"):
+            st.markdown(f"{badge(r['inherent_level'], r['inherent_score'])} → {badge(r['residual_level'], r['residual_score'])}", unsafe_allow_html=True)
             st.markdown(f"**Owner:** {r['owner']} · **Treatment:** {r.get('treatment_option','MODIFY')} · **Status:** {r['status']}", unsafe_allow_html=True)
             st.markdown(f"**Timeline:** {r.get('start_date','')} → {r.get('target_date','')}")
 
@@ -833,7 +979,60 @@ elif page == "🛠️ Treatment Plans":
             if r.get("success_metric"):
                 st.info(f"**Success metric:** {r['success_metric']}")
 
-            # Edit
+            # ── Evidence / Implementation Proof ──────────────────────────────
+            st.markdown("---")
+            st.markdown("**Upload Implementation Evidence**")
+            st.caption("Upload screenshots, documents, configs, or any files proving this treatment has been implemented.")
+
+            rid = r["id"]
+            if rid not in st.session_state.treatment_uploads:
+                st.session_state.treatment_uploads[rid] = []
+
+            uploaded_files = st.file_uploader(
+                "Choose files",
+                type=None,
+                accept_multiple_files=True,
+                key=f"upload_{rid}",
+                label_visibility="collapsed",
+            )
+
+            if uploaded_files:
+                existing_names = {f["name"] for f in st.session_state.treatment_uploads[rid]}
+                for uf in uploaded_files:
+                    if uf.name not in existing_names:
+                        file_bytes = uf.read()
+                        st.session_state.treatment_uploads[rid].append({
+                            "name": uf.name,
+                            "type": uf.type or "application/octet-stream",
+                            "size": len(file_bytes),
+                            "data": file_bytes,
+                        })
+
+            uploads = st.session_state.treatment_uploads[rid]
+            if uploads:
+                st.markdown(f"**{len(uploads)} file(s) uploaded:**")
+                for uidx, u in enumerate(uploads):
+                    col_a, col_b = st.columns([0.85, 0.15])
+                    with col_a:
+                        st.caption(f"{u['name']} ({u['type']}, {u['size']:,} bytes)")
+                    with col_b:
+                        if st.button("Remove", key=f"rm_{rid}_{uidx}"):
+                            st.session_state.treatment_uploads[rid].pop(uidx)
+                            st.rerun()
+
+                    # Preview images
+                    if u["type"].startswith("image/"):
+                        st.image(u["data"], caption=u["name"], use_container_width=True)
+                    else:
+                        st.download_button(
+                            label=f"Download {u['name']}",
+                            data=u["data"],
+                            file_name=u["name"],
+                            mime=u["type"],
+                            key=f"dl_{rid}_{uidx}",
+                        )
+
+            # ── Edit ────────────────────────────────────────────────────────
             st.markdown("---")
             tp1, tp2 = st.columns(2)
             new_opt = tp1.selectbox("Treatment", ["MODIFY", "ACCEPT", "AVOID", "TRANSFER"],

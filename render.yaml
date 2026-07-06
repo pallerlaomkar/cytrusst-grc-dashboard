@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: cytrusst-grc-dashboard
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: streamlit run app.py --server.port $PORT --server.headless true --server.address 0.0.0.0
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.0"
+      - key: API_KEY
+        sync: false
+      - key: API_BASE
+        value: "https://api.groq.com/openai/v1"
+      - key: API_MODEL
+        value: "llama-3.3-70b-versatile"

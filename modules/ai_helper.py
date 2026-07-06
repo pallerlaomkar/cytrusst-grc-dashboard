@@ -1,6 +1,163 @@
 import json
 from modules._core import call_ai
 
+def _clamp(val, lo=1, hi=5):
+    try:
+        return max(lo, min(hi, int(round(float(val)))))
+    except (TypeError, ValueError):
+        return lo
+
+
+# Strict whitelist of valid ISO 27001:2022 Annex A control IDs and titles
+_VALID_ISO27001_CONTROLS = {}
+for _i in range(1, 38): _VALID_ISO27001_CONTROLS[f"A.5.{_i}"] = True
+for _i in range(1, 9): _VALID_ISO27001_CONTROLS[f"A.6.{_i}"] = True
+for _i in range(1, 15): _VALID_ISO27001_CONTROLS[f"A.7.{_i}"] = True
+for _i in range(1, 35): _VALID_ISO27001_CONTROLS[f"A.8.{_i}"] = True
+
+# Correct titles for ISO 27001:2022 Annex A controls
+_CORRECT_CONTROL_TITLES = {
+    "A.5.1": "Policies for Information Security",
+    "A.5.2": "Information Security Roles and Responsibilities",
+    "A.5.3": "Segregation of Duties",
+    "A.5.4": "Management Responsibilities",
+    "A.5.5": "Contact with Authorities",
+    "A.5.6": "Contact with Special Interest Groups",
+    "A.5.7": "Threat Intelligence",
+    "A.5.8": "Information Security in Project Management",
+    "A.5.9": "Inventory of Information and Other Associated Assets",
+    "A.5.10": "Acceptable Use of Assets",
+    "A.5.11": "Return of Assets",
+    "A.5.12": "Classification of Information",
+    "A.5.13": "Labelling of Information",
+    "A.5.14": "Information Transfer",
+    "A.5.15": "Access Control",
+    "A.5.16": "Identity Management",
+    "A.5.17": "Authentication Information",
+    "A.5.18": "Access Rights",
+    "A.5.19": "Information Security in Supplier Relationships",
+    "A.5.20": "Addressing Security Within Supplier Agreements",
+    "A.5.21": "Managing Security in the ICT Supply Chain",
+    "A.5.22": "Monitoring, Review and Change Management of Supplier Services",
+    "A.5.23": "Information Security for Use of Cloud Services",
+    "A.5.24": "Information Security Incident Management Planning and Preparation",
+    "A.5.25": "Assessment and Decision on Information Security Events",
+    "A.5.26": "Response to Information Security Incidents",
+    "A.5.27": "Learning from Information Security Incidents",
+    "A.5.28": "Collection of Evidence",
+    "A.5.29": "Information Security During Disruption",
+    "A.5.30": "ICT Readiness for Business Continuity",
+    "A.5.31": "Legal, Statutory, Regulatory and Contractual Requirements",
+    "A.5.32": "Intellectual Property Rights",
+    "A.5.33": "Protection of Records",
+    "A.5.34": "Privacy and Protection of Personal Information",
+    "A.5.35": "Independent Review of Information Security",
+    "A.5.36": "Compliance with Policies, Rules and Standards",
+    "A.5.37": "Documented Operating Procedures",
+    "A.6.1": "Screening",
+    "A.6.2": "Terms and Conditions of Employment",
+    "A.6.3": "Information Security Awareness, Education and Training",
+    "A.6.4": "Disciplinary Process",
+    "A.6.5": "Responsibilities After Termination or Change of Employment",
+    "A.6.6": "Confidentiality or Non-Disclosure Agreements",
+    "A.6.7": "Remote Working",
+    "A.6.8": "Information Security Event Reporting",
+    "A.7.1": "Physical Security Perimeters",
+    "A.7.2": "Physical Entry Controls",
+    "A.7.3": "Securing Offices, Rooms and Facilities",
+    "A.7.4": "Physical Security Monitoring",
+    "A.7.5": "Protecting Against Physical and Environmental Threats",
+    "A.7.6": "Working in Secure Areas",
+    "A.7.7": "Clear Desk and Clear Screen",
+    "A.7.8": "Equipment Siting and Protection",
+    "A.7.9": "Security of Assets Off-Premises",
+    "A.7.10": "Storage Media",
+    "A.7.11": "Supporting Utilities",
+    "A.7.12": "Cabling Security",
+    "A.7.13": "Equipment Maintenance",
+    "A.7.14": "Secure Disposal or Re-use of Equipment",
+    "A.8.1": "User Endpoint Devices",
+    "A.8.2": "Privileged Access Rights",
+    "A.8.3": "Information Access Restriction",
+    "A.8.4": "Access to Source Code",
+    "A.8.5": "Secure Authentication",
+    "A.8.6": "Capacity Management",
+    "A.8.7": "Protection Against Malware",
+    "A.8.8": "Management of Technical Vulnerabilities",
+    "A.8.9": "Configuration Management",
+    "A.8.10": "Information Deletion",
+    "A.8.11": "Data Masking",
+    "A.8.12": "Data Leakage Prevention",
+    "A.8.13": "Information Backup",
+    "A.8.14": "Redundancy of Information Processing Facilities",
+    "A.8.15": "Logging",
+    "A.8.16": "Monitoring Activities",
+    "A.8.17": "Clock Synchronisation",
+    "A.8.18": "Use of Privileged Utility Programs",
+    "A.8.19": "Installation of Software on Operational Systems",
+    "A.8.20": "Networks Security",
+    "A.8.21": "Security of Network Services",
+    "A.8.22": "Segregation of Networks",
+    "A.8.23": "Web Filtering",
+    "A.8.24": "Use of Cryptography",
+    "A.8.25": "Secure Development Lifecycle",
+    "A.8.26": "Application Security Requirements",
+    "A.8.27": "Secure System Architecture and Engineering Principles",
+    "A.8.28": "Secure Coding",
+    "A.8.29": "Security Testing in Development and Acceptance",
+    "A.8.30": "Outsourced Development",
+    "A.8.31": "Separation of Development, Test and Production Environments",
+    "A.8.32": "Change Management",
+    "A.8.33": "Test Information",
+    "A.8.34": "Protection of Information Systems During Audit Testing",
+}
+
+
+def _validate_control_id(cid):
+    cid = str(cid).strip()
+    if cid in _VALID_ISO27001_CONTROLS:
+        return cid
+    return None
+
+
+def _validate_controls(items):
+    validated = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        cid = _validate_control_id(item.get("id", ""))
+        if not cid:
+            continue
+        # Use correct title from our mapping, not the AI's potentially wrong title
+        correct_title = _CORRECT_CONTROL_TITLES.get(cid, str(item.get("title", ""))[:200])
+        validated.append({
+            "id": cid,
+            "title": correct_title,
+            "reason": str(item.get("reason", ""))[:300],
+            "priority": str(item.get("priority", "Medium"))[:10],
+            "treatment_actions": [str(a)[:200] for a in item.get("treatment_actions", [])][:4],
+        })
+    return validated[:8]
+
+
+def _validate_threat_items(items):
+    validated = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        threat = str(item.get("threat", "")).strip()
+        vuln = str(item.get("vulnerability", "")).strip()
+        if not threat:
+            continue
+        validated.append({
+            "threat": threat[:300],
+            "vulnerability": vuln[:300],
+            "likelihood": _clamp(item.get("likelihood", 3)),
+            "impact": _clamp(item.get("impact", 3)),
+        })
+    return validated[:5]
+
+
 MOCK_CONTROLS = {
     "access": [
         {"id": "A.5.15", "title": "Access Control", "reason": "Enforces RBAC and least-privilege policies", "priority": "High",
@@ -188,7 +345,14 @@ The organisation has identified **{total} key risks**. **{crit} are Critical** a
 def get_ai_control_recommendations(api_key, api_base, model, risk_title, asset, threat, vulnerability, score, level):
     system = """You are an ISO/IEC 27001:2022 expert. Return ONLY valid JSON array.
 Each item: {"id": "A.x.x", "title": "...", "reason": "...", "priority": "High/Medium/Low", "treatment_actions": ["action 1", "action 2", "action 3"]}
-Return 5-8 most relevant Annex A controls for the given risk. Each control must include 2-4 specific treatment actions (concrete steps to implement the control). Use real ISO 27001:2022 Annex A control IDs."""
+
+VALID ISO 27001:2022 Annex A control IDs (use ONLY these):
+A.5.1 A.5.2 A.5.3 A.5.4 A.5.5 A.5.6 A.5.7 A.5.8 A.5.9 A.5.10 A.5.11 A.5.12 A.5.13 A.5.14 A.5.15 A.5.16 A.5.17 A.5.18 A.5.19 A.5.20 A.5.21 A.5.22 A.5.23 A.5.24 A.5.25 A.5.26 A.5.27 A.5.28 A.5.29 A.5.30 A.5.31 A.5.32 A.5.33 A.5.34 A.5.35 A.5.36 A.5.37
+A.6.1 A.6.2 A.6.3 A.6.4 A.6.5 A.6.6 A.6.7 A.6.8
+A.7.1 A.7.2 A.7.3 A.7.4 A.7.5 A.7.6 A.7.7 A.7.8 A.7.9 A.7.10 A.7.11 A.7.12 A.7.13 A.7.14
+A.8.1 A.8.2 A.8.3 A.8.4 A.8.5 A.8.6 A.8.7 A.8.8 A.8.9 A.8.10 A.8.11 A.8.12 A.8.13 A.8.14 A.8.15 A.8.16 A.8.17 A.8.18 A.8.19 A.8.20 A.8.21 A.8.22 A.8.23 A.8.24 A.8.25 A.8.26 A.8.27 A.8.28 A.8.29 A.8.30 A.8.31 A.8.32 A.8.33 A.8.34
+
+Return 5-8 most relevant Annex A controls for the given risk. Each control must include 2-4 specific treatment actions (concrete steps to implement the control). Use ONLY the valid control IDs listed above."""
 
     prompt = f"""Risk: {risk_title}
 Asset: {asset}
@@ -196,7 +360,7 @@ Threat: {threat}
 Vulnerability: {vulnerability}
 Risk Score: {score} ({level})
 
-Recommend the most relevant ISO 27001:2022 Annex A controls with specific treatment actions for each. Return JSON array only."""
+Recommend the most relevant ISO 27001:2022 Annex A controls with specific treatment actions for each. Use ONLY valid Annex A control IDs. Return JSON array only."""
 
     result, error = call_ai(api_key, api_base, model, prompt, system)
     if result:
@@ -205,10 +369,9 @@ Recommend the most relevant ISO 27001:2022 Annex A controls with specific treatm
             end = result.rfind("]") + 1
             if start >= 0 and end > start:
                 parsed = json.loads(result[start:end])
-                for item in parsed:
-                    if "treatment_actions" not in item:
-                        item["treatment_actions"] = []
-                return parsed, None
+                validated = _validate_controls(parsed)
+                if validated:
+                    return validated, None
         except Exception:
             pass
     return mock_control_recommendations(risk_title, asset, threat, vulnerability, score, level), error
@@ -230,7 +393,10 @@ Identify plausible threats and vulnerabilities for this asset. Return JSON array
             start = result.find("[")
             end = result.rfind("]") + 1
             if start >= 0 and end > start:
-                return json.loads(result[start:end]), None
+                parsed = json.loads(result[start:end])
+                validated = _validate_threat_items(parsed)
+                if validated:
+                    return validated, None
         except Exception:
             pass
     return mock_threat_analysis(asset_name), error
